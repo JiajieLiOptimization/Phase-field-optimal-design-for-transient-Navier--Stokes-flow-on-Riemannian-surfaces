@@ -1,0 +1,187 @@
+{
+  "exit_reason": "joint_tolerance",
+  "converged": true,
+  "iterations": 44,
+  "objective": 1.6887578717890224,
+  "flow": 1.5660705460364148,
+  "interface": 0.12268732575260756,
+  "R_upd": 9.237119692971485e-07,
+  "R_ref": 4.201635453973952e-07,
+  "phase_min": 0.0,
+  "phase_max": 1.0,
+  "area_error": 0.0,
+  "target_area": 3.4891413270679656,
+  "surface_area": 15.843794395727913,
+  "seconds": 1356.2561476249975,
+  "evaluation_calls": 89,
+  "gradient_evaluations": 45,
+  "settings": {
+    "max_iter": 300,
+    "tol": 1e-06,
+    "tau_ref": 0.2,
+    "memory": 15,
+    "initial_step": 1.0,
+    "armijo": 0.0001,
+    "max_backtracks": 20,
+    "minimum_step": 1e-12,
+    "gamma": 0.01,
+    "epsilon": 0.14,
+    "theta": 0.22,
+    "qp_max_iter": 120,
+    "geometry": {
+      "L": 3.0,
+      "r_in": 1.2,
+      "r_throat": 0.45,
+      "r_chamber": 0.75,
+      "z_inlet_cylinder_end": 0.15,
+      "z_throat": 1.55,
+      "z_chamber_cylinder_start": 2.65,
+      "fixed_band_width": 0.15,
+      "profile": "cinfty"
+    },
+    "ports": {
+      "inlet": [
+        {
+          "center_deg": -28.125,
+          "width_deg": 11.25
+        },
+        {
+          "center_deg": 28.125,
+          "width_deg": 11.25
+        }
+      ],
+      "outlet": [
+        {
+          "center_deg": 61.875,
+          "width_deg": 11.25
+        },
+        {
+          "center_deg": 118.125,
+          "width_deg": 11.25
+        },
+        {
+          "center_deg": 241.875,
+          "width_deg": 11.25
+        },
+        {
+          "center_deg": 298.125,
+          "width_deg": 11.25
+        }
+      ]
+    },
+    "nu": 0.05,
+    "alpha_s": 600.0,
+    "q": 0.1,
+    "Q_total": 0.4,
+    "ramp_time": 0.3,
+    "dt": 0.075,
+    "T": 1.2,
+    "delta_gd": 10.0,
+    "c_N": 100.0,
+    "mesh": {
+      "smoke": {
+        "nz": 8,
+        "ntheta": 16
+      },
+      "quick": {
+        "nz": 16,
+        "ntheta": 32
+      },
+      "main": {
+        "nz": 32,
+        "ntheta": 64
+      }
+    },
+    "optimizer": {
+      "max_iter": 300,
+      "tol": 1e-06,
+      "memory": 15,
+      "max_backtracks": 20,
+      "tau_ref": 0.2
+    },
+    "quadrature_order": 5,
+    "linear_tolerance": 5e-11,
+    "boundary_mode": "full_dirichlet",
+    "objective": "dissipation_plus_double_obstacle_interface",
+    "adaptive_mesh": "mesh_refined.npz",
+    "rounded_pads": {
+      "axial_radius": 0.06,
+      "angular_margin_deg": 1.0
+    },
+    "solid_notches": {
+      "centers_deg": [
+        90.0,
+        270.0
+      ],
+      "axial_radius": 0.18,
+      "angular_radius_deg": 18.0
+    },
+    "fluid_area": 3.4891413270679656
+  },
+  "area": 15.843794395727913,
+  "fluid_area": 3.4891413270679656,
+  "fluid_fraction": 0.22022132072155456,
+  "relative_area_error": 0.0,
+  "phi_min": 0.0,
+  "phi_max": 1.0,
+  "inlet_flux_signed": -0.4000000000000001,
+  "outlet_flux_signed": 0.4,
+  "flux_imbalance_relative": 1.3877787807814457e-16,
+  "divergence_L2": 0.2345539960427814,
+  "divergence_rms": 0.058926851536633136,
+  "velocity_L2": 0.8609265352584056,
+  "normal_velocity_L2": 0.006007831004212194,
+  "normal_velocity_relative_L2": 0.006978331783453456,
+  "face_normal_velocity_relative_L2": 0.04628151028940142,
+  "weak_continuity_residual_linf": 1.307729965982496e-13,
+  "pressure_mean": -1.9981768663391083e-16,
+  "speed_max_quadrature": 1.696286604022685,
+  "mesh": {
+    "nz": 32,
+    "ntheta": 76,
+    "vertices": 10464,
+    "triangles": 20684,
+    "unique_edges": 7372,
+    "boundary_edges": 152,
+    "boundary_components": 2,
+    "seam_duplicate_nodes": 0,
+    "euler_characteristic": 0,
+    "area": 15.843794395727913,
+    "smooth_area_reference": 15.85973330485439,
+    "area_geometry_relative_error": 0.0010049922542894867,
+    "edge_length_min": 0.022087105670620947,
+    "edge_length_median": 0.11634663840418144,
+    "edge_length_max": 0.16797990519297565,
+    "nominal_obstacle_interface_width": 0.31100180567108565,
+    "interface_width_over_max_edge": 1.8514226765029238,
+    "inlet_boundary_length": 7.537220518981516,
+    "outlet_boundary_length": 4.7107628243634485,
+    "inlet_conormal_error": 2.220446049250313e-16,
+    "outlet_conormal_error": 2.220446049250313e-16,
+    "normal_tangent_dot_max": 1.6653345369377348e-16,
+    "fixed_nodal_basis_area": 0.21781068134351575,
+    "fixed_nodal_basis_area_fraction": 0.013747381208269514,
+    "target_fluid_area": 3.4891413270679656,
+    "interface_max_triangle_diameter": 0.1360928606201717,
+    "nominal_interface_width": 0.31100180567108565,
+    "interface_width_over_local_h": 2.285217639293188,
+    "fixed_fluid_nodal_basis_area": 0.06645642675738986,
+    "fixed_solid_nodal_basis_area": 0.13406695693879117,
+    "boundary_mode": "full_dirichlet"
+  },
+  "max_gauge_multiplier": 6.654200208902369e-14,
+  "boundary_mode": "full_dirichlet",
+  "outlet_uniformity_constraint": false,
+  "J": 1.6887578717890224,
+  "uniformity": 1.2412670766236366e-16,
+  "max_flux_error": 4.163336342344337e-17,
+  "max_inlet_error": 2.7755575615628914e-17,
+  "state_seconds": 16.211595058441162,
+  "adjoint_seconds": 13.725613833001262,
+  "linear_solver": {
+    "factorizations": 45,
+    "fallbacks": 0,
+    "krylov_solves": 1350,
+    "max_krylov_relative_residual": 4.9791119572352965e-11
+  }
+}

@@ -1,0 +1,605 @@
+/* Equal-area rounded inlet/outlet fluid patches. All remaining phase nodes are free.
+   D_p has physical area 0.12 (0.03 per port), D_s is empty.
+   Without -restart, starts from an area-feasible constant on the free nodes.
+   Velocity remains full Dirichlet, with balanced prescribed port fluxes. */
+verbosity=0;
+string meshFile="pilot_n24.mesh",prefix="pilot",restartFile="",geometryFile="geometry.txt",maskFile="fixed.txt";
+real normalPenalty=10.;
+real portBuffer=1.,collarWidth=0.06;
+int useQN=1,allowQN=1,qnCount=0,qnMemory=6,havePrevious=0;
+int sparseGauge=1;real firstTau=0.4,referenceTau=0.2;
+real bend=0.,fluidAreaBudget=1.52;
+int maxIterations=160,steps=16,middleIteration=13,saveEvery=0;
+int sampleSplit=3,writeFields=1,checkGradient=0;
+real dt=0.075,nu=0.05,amax=600.,gamma=0.01,eps=0.1,qq=0.1;
+real fraction=0.38,graddiv=0.5,stopTolerance=1.e-4;
+for(int arg=0;arg+1<ARGV.n;arg++){
+ if(ARGV[arg]=="-mask")maskFile=ARGV[++arg];
+ else if(ARGV[arg]=="-collarwidth")collarWidth=atof(ARGV[++arg]);
+ else if(ARGV[arg]=="-geometry")geometryFile=ARGV[++arg];
+ else if(ARGV[arg]=="-normalpenalty")normalPenalty=atof(ARGV[++arg]);
+ else if(ARGV[arg]=="-portbuffer")portBuffer=atof(ARGV[++arg]);
+ else if(ARGV[arg]=="-memory")qnMemory=atoi(ARGV[++arg]);
+ else if(ARGV[arg]=="-qn")useQN=atoi(ARGV[++arg]);
+ else if(ARGV[arg]=="-restart") restartFile=ARGV[++arg];
+ else if(ARGV[arg]=="-sparsegauge") sparseGauge=atoi(ARGV[++arg]);
+ else if(ARGV[arg]=="-tau") firstTau=atof(ARGV[++arg]);
+ else if(ARGV[arg]=="-bend") bend=atof(ARGV[++arg]);
+ else if(ARGV[arg]=="-budget") fluidAreaBudget=atof(ARGV[++arg]);
+ else if(ARGV[arg]=="-mesh") meshFile=ARGV[++arg];
+ else if(ARGV[arg]=="-prefix") prefix=ARGV[++arg];
+ else if(ARGV[arg]=="-iterations") maxIterations=atoi(ARGV[++arg]);
+ else if(ARGV[arg]=="-steps") steps=atoi(ARGV[++arg]);
+ else if(ARGV[arg]=="-dt") dt=atof(ARGV[++arg]);
+ else if(ARGV[arg]=="-nu") nu=atof(ARGV[++arg]);
+ else if(ARGV[arg]=="-alpha") amax=atof(ARGV[++arg]);
+ else if(ARGV[arg]=="-gamma") gamma=atof(ARGV[++arg]);
+ else if(ARGV[arg]=="-eps") eps=atof(ARGV[++arg]);
+ else if(ARGV[arg]=="-fraction") fraction=atof(ARGV[++arg]);
+ else if(ARGV[arg]=="-graddiv") graddiv=atof(ARGV[++arg]);
+ else if(ARGV[arg]=="-tol") stopTolerance=atof(ARGV[++arg]);
+ else if(ARGV[arg]=="-middle") middleIteration=atoi(ARGV[++arg]);
+ else if(ARGV[arg]=="-saveevery") saveEvery=atoi(ARGV[++arg]);
+ else if(ARGV[arg]=="-samplesplit") sampleSplit=atoi(ARGV[++arg]);
+ else if(ARGV[arg]=="-write") writeFields=atoi(ARGV[++arg]);
+ else if(ARGV[arg]=="-check") checkGradient=atoi(ARGV[++arg]);
+}
+assert(maxIterations>=0 && steps>0 && dt>0 && nu>0 && amax>=0);
+assert(gamma>0 && eps>0 && qq>0 && fraction>0 && fraction<1);
+assert(graddiv>=0 && stopTolerance>0 && sampleSplit>=1 && saveEvery>=0);
+
+
+// 1. The parameter mesh provides connectivity. The P1 interpolant of height defines the surface.
+mesh Th=readmesh(meshFile);
+fespace Wh(Th,[P1b,P1b,P1b,P1]);
+fespace Ph(Th,P1);
+fespace Dh(Th,P0);
+Wh [u,v,uz,p],[w,z,wz,q],[un,vn,unz,pn],[ad,bd,adz,pd],[an,bn,anz,pp];
+Wh [pressureMaskU,pressureMaskV,pressureMaskZ,pressureMaskP]=[0,0,0,1];
+Ph phi,h,test,xx=x,yy=y,height,rfx,rfy;
+Dh localH;
+int numberOfDesignDofs=Ph.ndof;
+{
+ ifstream geometry(geometryFile);int nv,nt;geometry>>nv>>nt;
+ assert(nv==Th.nv && nt==Th.nt);
+ for(int i=0;i<nv;i++){
+  real X,Y,H,GX,GY;geometry>>X>>Y>>H>>GX>>GY;
+  assert(abs(X-xx[][i])<1.e-8 && abs(Y-yy[][i])<1.e-8);
+  height[][i]=H;rfx[][i]=GX;rfy[][i]=GY;
+ }
+ for(int i=0;i<nt;i++){real cx,cy,he;geometry>>cx>>cy>>he;localH[][Dh(i,0)]=he;}
+}
+// Geometry coefficients are constant on each planar facet. No analytic curvature is used.
+func fx=dx(height);
+func fy=dy(height);
+func J=sqrt(1+fx*fx+fy*fy);
+func g11=1+fx*fx;func g12=fx*fy;func g22=1+fy*fy;
+func i11=g22/(J*J);func i12=-g12/(J*J);func i22=g11/(J*J);
+func recoveredJ=sqrt(1+rfx*rfx+rfy*rfy);
+func eta=normalPenalty*nu/(localH*localH);
+macro Dot(U,V,C,W,Z,D) ((U)*(W)+(V)*(Z)+(C)*(D)) //
+macro ND(U,V,C) ((-rfx*(U)-rfy*(V)+(C))/recoveredJ) //
+macro CX(U,V,C) (i11*((U)+fx*(C))+i12*((V)+fy*(C))) //
+macro CY(U,V,C) (i12*((U)+fx*(C))+i22*((V)+fy*(C))) //
+macro GX(U) (i11*dx(U)+i12*dy(U)) //
+macro GY(U) (i12*dx(U)+i22*dy(U)) //
+macro GZ(U) (fx*GX(U)+fy*GY(U)) //
+macro GP(U,V) (i11*dx(U)*dx(V)+i12*(dx(U)*dy(V)+dy(U)*dx(V))+i22*dy(U)*dy(V)) //
+macro GradDot(Q,U,V,C) (GX(Q)*(U)+GY(Q)*(V)+GZ(Q)*(C)) //
+macro E11(U,V,C) (dx(U)+fx*dx(C)) //
+macro E22(U,V,C) (dy(V)+fy*dy(C)) //
+macro E12(U,V,C) ((dy(U)+fx*dy(C)+dx(V)+fy*dx(C))/2) //
+macro Div(U,V,C) (i11*E11(U,V,C)+2*i12*E12(U,V,C)+i22*E22(U,V,C)) //
+macro Strain(U,V,C,W,Z,D) (E11(U,V,C)*(i11*i11*E11(W,Z,D)+2*i11*i12*E12(W,Z,D)+i12*i12*E22(W,Z,D))+2*E12(U,V,C)*(i11*i12*E11(W,Z,D)+(i11*i22+i12*i12)*E12(W,Z,D)+i12*i22*E22(W,Z,D))+E22(U,V,C)*(i12*i12*E11(W,Z,D)+2*i12*i22*E12(W,Z,D)+i22*i22*E22(W,Z,D))) //
+macro Adv(U,V,C,W,Z,D,R,S,F) (CX(U,V,C)*Dot(dx(W),dx(Z),dx(D),R,S,F)+CY(U,V,C)*Dot(dy(W),dy(Z),dy(D),R,S,F)) //
+// Rightward facet conormal times the arc length factor on vertical parameter edges.
+macro Flux(U,V,C) ((g22*(U)-g12*(V)+fx*(C))/J) //
+func Alpha=amax*qq*(1-phi)/(qq+phi);
+func DAlpha=-amax*qq*(qq+1)/((qq+phi)^2);
+real low=1.e10,high=-1.e10;
+for(int edge=0;edge<Th.nbe;edge++)if(Th.be(edge).label==4)
+ for(int j=0;j<2;j++){low=min(low,Th.be(edge)[j].y);high=max(high,Th.be(edge)[j].y);}
+assert(high>low && high<0);
+real amp=0;
+func shape=4*(y-low)*(high-y)/((high-low)^2);
+func shapeUpper=4*(-y-low)*(high+y)/((high-low)^2);
+// Construct continuous boundary nodal values and normalize each discrete port flux.
+Wh [loU,loV,loZ,loP]=[shape/recoveredJ,-shape*rfx*rfy/((1+rfy*rfy)*recoveredJ),shape*rfx/((1+rfy*rfy)*recoveredJ),0];
+Wh [hiU,hiV,hiZ,hiP]=[shapeUpper/recoveredJ,-shapeUpper*rfx*rfy/((1+rfy*rfy)*recoveredJ),shapeUpper*rfx/((1+rfy*rfy)*recoveredJ),0];
+real targetUnitFlux=2.*(high-low)/3.;
+real portScale4=targetUnitFlux/int1d(Th,4,qforder=10)(Flux(loU,loV,loZ));
+real portScale2=targetUnitFlux/int1d(Th,2,qforder=10)(Flux(loU,loV,loZ));
+real portScale5=targetUnitFlux/int1d(Th,5,qforder=10)(Flux(hiU,hiV,hiZ));
+real portScale6=targetUnitFlux/int1d(Th,6,qforder=10)(Flux(hiU,hiV,hiZ));
+real boundaryFluxScale=1.;
+// 2. Use ambient MINI velocities and continuous P1 pressures. Penalize normal velocity weakly.
+// The weak pressure gradient leaves constant pressures in the kernel.
+// The continuity equation includes the boundary flux with the actual facet conormal.
+varf rhs([u,v,uz,p],[w,z,wz,q])=
+ int2d(Th,qforder=10)(J*Dot(un,vn,unz,w,z,wz)/dt)
+ +int1d(Th,2,qforder=10)(amp*portScale2*Flux(loU,loV,loZ)*q)
+ +int1d(Th,6,qforder=10)(amp*portScale6*Flux(hiU,hiV,hiZ)*q)
+ -int1d(Th,4,qforder=10)(amp*portScale4*Flux(loU,loV,loZ)*q)
+ -int1d(Th,5,qforder=10)(amp*portScale5*Flux(hiU,hiV,hiZ)*q)
+ +on(1,u=0,v=0,uz=0)
+ +on(4,u=amp*portScale4*loU,v=amp*portScale4*loV,uz=amp*portScale4*loZ)
+ +on(2,u=amp*portScale2*loU,v=amp*portScale2*loV,uz=amp*portScale2*loZ)
+ +on(5,u=amp*portScale5*hiU,v=amp*portScale5*hiV,uz=amp*portScale5*hiZ)
+ +on(6,u=amp*portScale6*hiU,v=amp*portScale6*hiV,uz=amp*portScale6*hiZ);
+varf pressureMean([u,v,uz,p],[w,z,wz,q])=int2d(Th,qforder=10)(J*q);
+varf divnorm([u,v,uz,p],[w,z,wz,q])=int2d(Th,qforder=10)(J*Div(u,v,uz)*Div(w,z,wz));
+varf convection([u,v,uz,p],[w,z,wz,q])=int2d(Th,qforder=10)(J*Adv(un,vn,unz,u,v,uz,w,z,wz));
+varf prevJac([u,v,uz,p],[w,z,wz,q])=int2d(Th,qforder=10)(J*(-Dot(u,v,uz,w,z,wz)/dt+Adv(u,v,uz,an,bn,anz,w,z,wz)));
+varf gflow(h,test)=int2d(Th,qforder=10)(J*DAlpha*(0.5*dt*Dot(u,v,uz,u,v,uz)-Dot(u,v,uz,ad,bd,adz))*test);
+varf greg(h,test)=int2d(Th,qforder=10)(gamma*J*(eps*GP(phi,test)+(1-2*phi)*test/eps));
+varf mform(h,test)=int2d(Th,qforder=10)(J*test);
+varf stiff(h,test)=int2d(Th,qforder=10)(J*GP(h,test));
+varf geometryCore([u,v,uz,p],[w,z,wz,q])=int2d(Th,qforder=10)(J*(Dot(u,v,uz,w,z,wz)/dt
+ +2*nu*Strain(u,v,uz,w,z,wz)+graddiv*Div(u,v,uz)*Div(w,z,wz)
+ +eta*ND(u,v,uz)*ND(w,z,wz)+GradDot(p,w,z,wz)+GradDot(q,u,v,uz)))
+ +on(1,2,4,5,6,u=0,v=0,uz=0);
+// The normal and grad-div penalties are design-independent and excluded from dissipation.
+varf viscousCore([u,v,uz,p],[w,z,wz,q])=int2d(Th,qforder=10)(J*2*nu*Strain(u,v,uz,w,z,wz));
+varf porousCore([u,v,uz,p],[w,z,wz,q])=int2d(Th,qforder=10)(J*Alpha*Dot(u,v,uz,w,z,wz));
+matrix Core=geometryCore(Wh,Wh,tgv=-1),Viscous=viscousCore(Wh,Wh);
+matrix[int] stateMatrices(steps+1);
+matrix S=stiff(Ph,Ph),Base,Diss;
+matrix DivMat=divnorm(Wh,Wh);
+real[int] masses=mform(0,Ph),meanvec=pressureMean(0,Wh);
+real[int] zero(1),lm(1),gradient(numberOfDesignDofs);
+zero=0;gradient=0;
+real[int,int] hist(Wh.ndof,steps+1);hist=0;
+int[int] diagIndex(numberOfDesignDofs);
+for(int i=0;i<numberOfDesignDofs;i++)diagIndex[i]=i;
+matrix LumpedMass=[diagIndex,diagIndex,masses];
+real area=masses.sum,target=fluidAreaBudget;
+fraction=target/area;
+int[int] isPort(numberOfDesignDofs),isSolid(numberOfDesignDofs);
+// Node mask follows the fitted curved boundary of the prescribed fluid patches.
+int[int] fixedFluid(numberOfDesignDofs);
+{
+ ifstream mask(maskFile);int count;mask>>count;assert(count==numberOfDesignDofs);
+ for(int i=0;i<count;i++){
+  real X,Y;int value;mask>>X>>Y>>value;
+  assert(abs(X-xx[][i])<1.e-8 && abs(Y-yy[][i])<1.e-8);
+  fixedFluid[i]=value;
+ }
+}
+real fluidFixedArea=0,freeArea=0;
+int nPorts=0,nSolids=0,nFree=0;
+for(int i=0;i<numberOfDesignDofs;i++){
+ real X=xx[][i],Y=yy[][i];
+ isPort[i]=fixedFluid[i];
+ isSolid[i]=0; // D_s is empty; wall phase values are optimized.
+ assert(!(isPort[i] && isSolid[i]));
+ if(isPort[i]){fluidFixedArea+=masses[i];nPorts++;}
+ else if(isSolid[i])nSolids++;
+ else {freeArea+=masses[i];nFree++;}
+}
+assert(freeArea>0 && target>fluidFixedArea && target<fluidFixedArea+freeArea);
+real initialConstant=(target-fluidFixedArea)/freeArea;
+for(int i=0;i<numberOfDesignDofs;i++)
+ phi[][i]=isPort[i]?1.:(isSolid[i]?0.:initialConstant);
+// Optional phase-only restart on this exact mesh. Recompute the entire physical trajectory.
+// Input format: number of vertices, followed by x y phi in FreeFEM node order.
+if(restartFile!=""){
+ ifstream restart(restartFile);int count;restart>>count;assert(count==numberOfDesignDofs);
+ for(int i=0;i<numberOfDesignDofs;i++){
+  real X,Y,value;restart>>X>>Y>>value;
+  assert(abs(X-xx[][i])<1.e-8 && abs(Y-yy[][i])<1.e-8);
+  phi[][i]=max(0.,min(1.,value));
+ }
+ // Clipped constant shift preserves box bounds and restores the physical area after transfer.
+ real left=-1.,right=1.;real[int] baseline=phi[];
+ for(int k=0;k<80;k++){
+  real mid=(left+right)/2.,vol=0;
+  for(int i=0;i<numberOfDesignDofs;i++){
+   real value=isPort[i]?1.:(isSolid[i]?0.:max(0.,min(1.,baseline[i]+mid)));
+   vol+=masses[i]*value;
+  }
+  if(vol>target)right=mid;else left=mid;
+ }
+ for(int i=0;i<numberOfDesignDofs;i++)
+  phi[][i]=isPort[i]?1.:(isSolid[i]?0.:max(0.,min(1.,baseline[i]+(left+right)/2.)));
+ assert(abs(masses'*phi[]-target)<1.e-10);
+}
+// Fluid values are fixed on the fitted positive-area collars. All other phase nodes are free.
+// The free-node constant enforces the same physical fluid-area budget for each beta.
+Dh prescribedFluid;
+for(int k=0;k<Th.nt;k++)
+ prescribedFluid[][Dh(k,0)]=isPort[Ph(k,0)] && isPort[Ph(k,1)] && isPort[Ph(k,2)];
+real collarArea=int2d(Th,qforder=10)(J*prescribedFluid);
+assert(abs(collarArea-.12)<1.e-10);
+cout << "prescribed_fluid_area="<<collarArea<<" collar_width="<<collarWidth<<endl;
+cout << "bend="<<bend<<" physical_fluid_budget="<<fluidAreaBudget<<endl;
+
+// Sparse pressure point gauge. Compatibility enforces the omitted constant-divergence equation.
+// A mean-zero pressure is recovered only for output; physical velocity is not altered.
+int pressureDof=-1;
+for(int i=0;i<Wh.ndof;i++)if(meanvec[i]>0 && pressureDof<0)pressureDof=i;
+assert(pressureDof>=0);
+int[int] gaugeIndex=[pressureDof,Wh.ndof-1];real[int] gaugeValue=[1.,0.];
+matrix Gauge=[gaugeIndex,gaugeIndex,gaugeValue];
+Wh [viewU,viewV,viewZ,viewP];
+varf boundaryMarker([u,v,uz,p],[w,z,wz,q])=on(1,2,4,5,6,u=1,v=1,uz=1);
+real[int] velocityBoundary=boundaryMarker(0,Wh,tgv=1);
+real costFlow=0,costPhase=0,currentCost=0;
+real worstFlux=0,worstDivergence=0,worstWeakDivergence=0,worstPressureMean=0;
+int stateEvaluations=0,adjointEvaluations=0,acceptedIterations=0;
+real cpuStart=clock();
+cout.precision(14);
+cout<<"Polyhedral ambient MINI: nv="<<Th.nv<<" nt="<<Th.nt<<" mixed_dofs="<<Wh.ndof<<endl;
+cout<<"area="<<area<<" free_constant="<<initialConstant
+    <<" fluid_nodes="<<nPorts<<" solid_nodes="<<nSolids<<" free_nodes="<<nFree<<endl;
+
+// 6. Recompute the transient state and the reduced objective for the given phase.
+//    Store the state trajectory in hist and discard the LU factors after each time step.
+func real solveState(int unused){
+ matrix Porous=porousCore(Wh,Wh);Base=Core+Porous;Diss=Viscous+Porous;
+ hist=0;costFlow=0;
+ for(int k=1;k<=steps;k++){
+  un[]=hist(:,k-1);amp=boundaryFluxScale*0.6*min(k*dt/0.3,1.);
+  matrix Conv=convection(Wh,Wh),K=Base+Conv;
+  int[int] kr(0),kc(0);real[int] kv(0);[kr,kc,kv]=K;
+  for(int j=0;j<kv.n;j++)if(velocityBoundary[kr[j]]>0.5)kv[j]=(kr[j]==kc[j])?1.:0.;
+  K=[kr,kc,kv];
+  stateMatrices[k]=K;
+  matrix KA;
+  if(sparseGauge)KA=K+Gauge;else KA=[[K,meanvec],[meanvec',0]];
+  real[int] loadVector=rhs(0,Wh,tgv=-1),bb(KA.n),sol(KA.n);
+  if(sparseGauge)bb=loadVector;else bb=[loadVector,zero];
+  set(KA,solver=UMFPACK);sol=KA^-1*bb;
+  if(sparseGauge)u[]=sol;else [u[],lm]=sol;
+  hist(:,k)=u[];
+  real[int] du=Diss*u[];
+  costFlow+=0.5*dt*(u[]'*du);
+ }
+ costPhase=gamma*int2d(Th,qforder=10)(J*(eps/2*GP(phi,phi)+phi*(1-phi)/eps));
+ currentCost=costFlow+costPhase;stateEvaluations++;
+ assert(currentCost>=0 && currentCost<1.e100);
+ return currentCost;
+}
+
+// 7. Solve the transpose of the discrete Euler-Oseen system backward in time.
+//    F_k=K_k(u_{k-1},phi)*u_k-M*u_{k-1}/dt-load_k. The Lagrangian is J-z^T F.
+//    K_k^T*z_k=dt*Diss*u_k-(dF_{k+1}/du_k)^T*z_{k+1}.
+//    Set z_{N+1}=0 and solve for z_N at the last physical time level.
+//    prevJac includes derivatives of both the mass term and the advecting velocity.
+func int solveAdjoint(int unused){
+ gradient=greg(0,Ph);
+ real[int] nextAdjoint(Wh.ndof);nextAdjoint=0;
+ for(int k=steps;k>=1;k--){
+  un[]=hist(:,k);
+  real[int] loadVector=Diss*un[];loadVector*=dt;
+  if(k<steps){
+   an[]=hist(:,k+1);matrix Bmat=prevJac(Wh,Wh);
+   real[int] coupling=Bmat'*nextAdjoint;loadVector-=coupling;
+  }
+  un[]=hist(:,k-1);
+  matrix K=stateMatrices[k];
+  matrix KA;
+  if(sparseGauge)KA=K+Gauge;else KA=[[K,meanvec],[meanvec',0]];
+  matrix KT=KA';real[int] bb(KA.n),sol(KA.n);
+  if(sparseGauge)bb=loadVector;else bb=[loadVector,zero];
+  set(KT,solver=UMFPACK);sol=KT^-1*bb;
+  if(sparseGauge)ad[]=sol;else [ad[],lm]=sol;
+  for(int i=0;i<Wh.ndof;i++)if(velocityBoundary[i]>0.5)ad[][i]=0.;
+  u[]=hist(:,k);
+  real[int] add=gflow(0,Ph);gradient+=add;
+  nextAdjoint=ad[];
+ }
+ u[]=hist(:,steps);adjointEvaluations++;
+ return 0;
+}
+
+// 8. PDAS solves the strictly convex obstacle problem with a linear area equality.
+//    min 0.5*candidate^T*H*candidate-b^T*candidate,
+//    H=diag(m)/tau+gamma*eps*S,
+//    b=diag(m)*phiOld/tau-gradient+gamma*eps*S*phiOld.
+//    Evaluate flow and potential derivatives explicitly and treat the interface stiffness implicitly.
+//    Store sparse matrix triplets to avoid a dense N-by-N phase matrix.
+real[int] phiOld(numberOfDesignDofs),candidate(numberOfDesignDofs);
+real[int,int] pairS(numberOfDesignDofs,qnMemory),pairY(numberOfDesignDofs,qnMemory);
+real[int] previousPhi(numberOfDesignDofs),previousGradient(numberOfDesignDofs);
+real pdasError=0,pdasMultiplier=0;
+func int solvePDAS(real tau){
+ matrix H=(1./tau)*LumpedMass+(gamma*eps)*S;
+ // Limited-memory BFGS Hessian, B=H+sum c_r U_r U_r^T, remains positive definite.
+ int rank=(useQN && allowQN)?2*qnCount:0;
+ real[int,int] U(numberOfDesignDofs,2*qnMemory);real[int] coeff(2*qnMemory);U=0;coeff=0;
+ for(int j=0;j<rank/2;j++){
+  real[int] sj=pairS(:,j),yj=pairY(:,j),bs=H*sj;
+  for(int r=0;r<2*j;r++){real[int] ur=U(:,r);bs+=coeff[r]*(ur'*sj)*ur;}
+  real sbs=sj'*bs,sy=sj'*yj;assert(sbs>0 && sy>0);
+  U(:,2*j)=bs;coeff[2*j]=-1./sbs;U(:,2*j+1)=yj;coeff[2*j+1]=1./sy;
+ }
+ real[int] Sphi=S*phiOld,loadVector(numberOfDesignDofs),diagH(numberOfDesignDofs);
+ int[int] row(0),col(0);real[int] value(0);
+ [row,col,value]=H;diagH=0;
+ for(int j=0;j<value.n;j++)if(row[j]==col[j])diagH[row[j]]=value[j];
+ for(int i=0;i<numberOfDesignDofs;i++){
+  assert(diagH[i]>0);
+  loadVector[i]=masses[i]/tau*phiOld[i]-gradient[i]+gamma*eps*Sphi[i];
+ }
+ for(int r=0;r<rank;r++){
+  real[int] ur=U(:,r);loadVector+=coeff[r]*(ur'*phiOld)*ur;
+  for(int i=0;i<numberOfDesignDofs;i++)diagH[i]+=coeff[r]*ur[i]*ur[i];
+ }
+ assert(diagH.min>0);
+ candidate=phiOld;pdasMultiplier=0;
+ int[int] isLower(numberOfDesignDofs),isUpper(numberOfDesignDofs),isFree(numberOfDesignDofs);
+ int[int] previousLower(numberOfDesignDofs),previousUpper(numberOfDesignDofs);
+ int[int] olderLower(numberOfDesignDofs),olderUpper(numberOfDesignDofs);
+ previousLower=0;previousUpper=0;olderLower=0;olderUpper=0;
+ int[int,int] activeHistory(numberOfDesignDofs,12);activeHistory=0;
+ for(int inner=0;inner<100;inner++){
+  real[int] residual=H*candidate;
+  residual-=loadVector;
+  for(int r=0;r<rank;r++){real[int] ur=U(:,r);residual+=coeff[r]*(ur'*candidate)*ur;}
+  // Volume-consistent diagonal projection initializes the multiplier before active-set classification.
+  // This prevents an empty free set when all unconstrained density sensitivities have the same sign.
+  real lambdaLow=-1.e8,lambdaHigh=1.e8;
+  for(int bisect=0;bisect<75;bisect++){
+   real lambdaMid=0.5*(lambdaLow+lambdaHigh),projectedArea=0;
+   for(int ii=0;ii<numberOfDesignDofs;ii++){
+    real projectedValue=candidate[ii]-(residual[ii]+lambdaMid*masses[ii])/diagH[ii];
+    projectedValue=max(0.,min(1.,projectedValue));
+    if(isPort[ii])projectedValue=1.;
+    if(isSolid[ii])projectedValue=0.;
+    projectedArea+=masses[ii]*projectedValue;
+   }
+   if(projectedArea>target)lambdaLow=lambdaMid;else lambdaHigh=lambdaMid;
+  }
+  pdasMultiplier=0.5*(lambdaLow+lambdaHigh);
+  residual+=pdasMultiplier*masses;
+  real[int] fixedValues(numberOfDesignDofs),freeMass(numberOfDesignDofs);
+  fixedValues=0;freeMass=0;
+  int numberFree=0;
+  for(int i=0;i<numberOfDesignDofs;i++){
+   real projected=candidate[i]-residual[i]/diagH[i];
+   isLower[i]=((projected<=0 && !isPort[i]) || isSolid[i]);
+   isUpper[i]=((projected>=1 && !isSolid[i]) || isPort[i]);
+   isFree[i]=!(isLower[i] || isUpper[i]);
+   if(isLower[i])candidate[i]=0;
+   if(isUpper[i])candidate[i]=1;
+   if(isFree[i]){freeMass[i]=masses[i];numberFree++;}
+   else fixedValues[i]=candidate[i];
+  }
+  assert(numberFree>0);
+  if(rank>0){
+   // A cycling quasi-Newton subproblem is replaced by the base SPD model.
+   if(inner>=12)return -1;
+   for(int old=0;old<inner;old++){
+    int repeated=1;
+    for(int i=0;i<numberOfDesignDofs;i++)
+     if(isUpper[i]-isLower[i]!=activeHistory(i,old))repeated=0;
+    if(repeated){cout<<"PDAS metric restart after active-set cycle"<<endl;return -1;}
+   }
+   for(int i=0;i<numberOfDesignDofs;i++)activeHistory(i,inner)=isUpper[i]-isLower[i];
+  }
+  olderLower=previousLower;olderUpper=previousUpper;
+  previousLower=isLower;previousUpper=isUpper;
+  real[int] maskedValue=value,corrected=H*fixedValues;
+  for(int r=0;r<rank;r++){real[int] ur=U(:,r);corrected+=coeff[r]*(ur'*fixedValues)*ur;}
+  corrected=loadVector-corrected;
+  for(int j=0;j<value.n;j++){
+   if(!isFree[row[j]])maskedValue[j]=(row[j]==col[j])?1.:0.;
+   else if(!isFree[col[j]])maskedValue[j]=0.;
+  }
+  for(int i=0;i<numberOfDesignDofs;i++)if(!isFree[i])corrected[i]=fixedValues[i];
+  matrix Hfree=[row,col,maskedValue];
+  matrix Augmented=[[Hfree,freeMass],[freeMass',0]];
+  real[int] volumeLoad(1),bb(numberOfDesignDofs+1),sol(numberOfDesignDofs+1),lambda(1);
+  volumeLoad[0]=target-masses'*fixedValues;
+  bb=[corrected,volumeLoad];set(Augmented,solver=UMFPACK);
+  sol=Augmented^-1*bb;
+  if(rank>0){
+   // Woodbury correction of the sparse area-constrained solve; no dense N-by-N matrix.
+   real[int,int] responses(numberOfDesignDofs+1,rank),small(rank,rank);
+   real[int] smallRhs(rank);small=0;smallRhs=0;
+   for(int r=0;r<rank;r++){
+    real[int] forcing(numberOfDesignDofs+1),ur=U(:,r);forcing=0;
+    for(int i=0;i<numberOfDesignDofs;i++)forcing[i]=isFree[i]*ur[i];
+    real[int] response=Augmented^-1*forcing;responses(:,r)=response;
+   }
+   for(int r=0;r<rank;r++){
+    real[int] ur=U(:,r);small(r,r)=1./coeff[r];
+    for(int i=0;i<numberOfDesignDofs;i++)if(isFree[i]){
+     smallRhs[r]+=ur[i]*sol[i];
+     for(int t=0;t<rank;t++)small(r,t)+=ur[i]*responses(i,t);
+    }
+   }
+   matrix Small=small;set(Small,solver=UMFPACK);
+   real[int] correction=Small^-1*smallRhs;
+   real[int] delta=responses*correction;sol-=delta;
+  }
+  [candidate,lambda]=sol;
+  pdasMultiplier=lambda[0];
+  residual=H*candidate;residual-=loadVector;
+  for(int r=0;r<rank;r++){real[int] ur=U(:,r);residual+=coeff[r]*(ur'*candidate)*ur;}residual+=pdasMultiplier*masses;
+  pdasError=abs(masses'*candidate-target);
+  for(int i=0;i<numberOfDesignDofs;i++){
+   if(isFree[i])pdasError=max(pdasError,abs(residual[i]));
+   if(isLower[i] && !isSolid[i])pdasError=max(pdasError,max(-residual[i],0.));
+   if(isUpper[i] && !isPort[i])pdasError=max(pdasError,max(residual[i],0.));
+   pdasError=max(pdasError,max(-candidate[i],candidate[i]-1.));
+  }
+  if(pdasError<1.e-12)return inner+1;
+ }
+ cout<<"PDAS retry required; KKT="<<pdasError<<" rank="<<rank<<endl;
+ return -1;
+}
+
+
+// 9. Export the native piecewise planar surface without projecting the nodes.
+func int saveStage(int iteration,string tag){
+ string stem=prefix+"_"+tag;u[]=hist(:,steps);
+ real pressureShift=(meanvec'*u[])/area;
+ if(writeFields){
+  ofstream cp(stem+"_phase.txt");cp.precision(16);cp<<Th.nv<<endl;
+  ofstream nodes(stem+"_nodes.csv");nodes.precision(16);
+  nodes<<"x,y,z,phi,u,v,uz,p,mass"<<endl;
+  ofstream vtk(stem+".vtk");vtk.precision(16);
+  vtk<<"# vtk DataFile Version 3.0\nPolyhedral surface NS phase design\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS "<<Th.nv<<" double\n";
+  for(int i=0;i<Th.nv;i++){
+   real X=xx[][i],Y=yy[][i];cp<<X<<" "<<Y<<" "<<phi[][i]<<endl;
+   nodes<<X<<","<<Y<<","<<height[][i]<<","<<phi[][i]<<","<<u(X,Y)<<","<<v(X,Y)<<","<<uz(X,Y)<<","<<p(X,Y)-pressureShift<<","<<masses[i]<<endl;
+   vtk<<X<<" "<<Y<<" "<<height[][i]<<endl;
+  }
+  vtk<<"CELLS "<<Th.nt<<" "<<4*Th.nt<<endl;
+  for(int i=0;i<Th.nt;i++)vtk<<"3 "<<Th[i][0]<<" "<<Th[i][1]<<" "<<Th[i][2]<<endl;
+  vtk<<"CELL_TYPES "<<Th.nt<<endl;for(int i=0;i<Th.nt;i++)vtk<<"5\n";
+  vtk<<"POINT_DATA "<<Th.nv<<"\nSCALARS phase double 1\nLOOKUP_TABLE default\n";
+  for(int i=0;i<Th.nv;i++)vtk<<phi[][i]<<endl;
+  vtk<<"VECTORS velocity double\n";
+  for(int i=0;i<Th.nv;i++)vtk<<u(xx[][i],yy[][i])<<" "<<v(xx[][i],yy[][i])<<" "<<uz(xx[][i],yy[][i])<<endl;
+ }
+ worstFlux=0;worstWeakDivergence=0;worstPressureMean=0;worstDivergence=0;
+ ofstream flow(stem+"_flow.csv");flow.precision(16);
+ flow<<"time,in1,in2,out1,out2,flux_error,div_L2,weak_div_residual,normal_L2,normal_relative"<<endl;
+ for(int k=1;k<=steps;k++){
+  u[]=hist(:,k);un[]=hist(:,k-1);amp=0.6*min(k*dt/0.3,1.);
+  real qi1=int1d(Th,4,qforder=10)(Flux(u,v,uz)),qi2=int1d(Th,5,qforder=10)(Flux(u,v,uz));
+  real qo1=int1d(Th,2,qforder=10)(Flux(u,v,uz)),qo2=int1d(Th,6,qforder=10)(Flux(u,v,uz));
+  real fe=abs(qi1+qi2-qo1-qo2)/max(qi1+qi2,1.e-12);
+  real[int] dv=DivMat*u[],loadVector=rhs(0,Wh,tgv=-1),residual=stateMatrices[k]*u[];residual-=loadVector;
+  real wd=0;for(int i=0;i<Wh.ndof;i++)if(pressureMaskU[][i]>0.5)wd=max(wd,abs(residual[i]));
+  real normN=sqrt(int2d(Th,qforder=10)(J*ND(u,v,uz)^2));
+  real normU=sqrt(int2d(Th,qforder=10)(J*Dot(u,v,uz,u,v,uz)));
+  real divL2=sqrt(max(0.,u[]'*dv));
+  flow<<k*dt<<","<<qi1<<","<<qi2<<","<<qo1<<","<<qo2<<","<<fe<<","<<divL2<<","<<wd<<","<<normN<<","<<normN/max(normU,1.e-15)<<endl;
+  worstFlux=max(worstFlux,fe);worstWeakDivergence=max(worstWeakDivergence,wd);worstDivergence=max(worstDivergence,divL2);
+ }
+ u[]=hist(:,steps);return 0;
+}
+// 10. Use centered differences along interior feasible directions preserving fixed values and area.
+//     Compare differences of the discrete reduced objective with gradient^T*direction.
+currentCost=solveState(0);
+real initialCost=currentCost,initialFlow=costFlow,initialPhase=costPhase;
+saveStage(0,"initial");
+if(checkGradient){
+ solveAdjoint(0);
+ real[int] baseline=phi[],direction(numberOfDesignDofs);
+ real weightedMean=0,checkArea=0;
+ for(int i=0;i<numberOfDesignDofs;i++){
+  direction[i]=(isPort[i] || isSolid[i] || phi[][i]<=.05 || phi[][i]>=.95)?0.:sin(3*xx[][i]+2*yy[][i])+cos(5*xx[][i]-yy[][i]);
+  weightedMean+=masses[i]*direction[i];if(!isPort[i] && !isSolid[i] && phi[][i]>.05 && phi[][i]<.95)checkArea+=masses[i];
+ }
+ assert(checkArea>0);weightedMean/=checkArea;
+ real maxDirection=0;
+ for(int i=0;i<numberOfDesignDofs;i++)if(!isPort[i] && !isSolid[i] && phi[][i]>.05 && phi[][i]<.95){
+  direction[i]-=weightedMean;maxDirection=max(maxDirection,abs(direction[i]));
+ }
+ direction/=maxDirection;
+ real derivative=gradient'*direction;
+ real[int] checkSteps=[0.005,0.0025,0.00125];
+ ofstream check(prefix+"_gradient_check.csv");check.precision(16);
+ check<<"step,adjoint,finite_difference,absolute_error,relative_error"<<endl;
+ real lastRelativeError=1.e100;
+ for(int j=0;j<checkSteps.n;j++){
+  real delta=checkSteps[j];
+  phi[]=baseline+delta*direction;real plus=solveState(0);
+  phi[]=baseline-delta*direction;real minus=solveState(0);
+  real fd=(plus-minus)/(2*delta),error=abs(fd-derivative);
+  lastRelativeError=error/max(abs(derivative),1.e-14);
+  check<<delta<<","<<derivative<<","<<fd<<","<<error<<","<<lastRelativeError<<endl;
+  cout<<"gradient check delta="<<delta<<" relative_error="<<lastRelativeError<<endl;
+ }
+ assert(lastRelativeError<2.e-3);
+ phi[]=baseline;currentCost=solveState(0);
+}
+
+// 11. Use a PDAS step and Armijo backtracking with a fresh state solve at every trial.
+//     Reuse the accepted state trajectory for the next adjoint solve.
+//     dt is the physical time step and tau is the design step.
+ofstream history(prefix+"_history.csv");history.precision(16);
+history<<"iteration,objective,flow_objective,phase_energy,tau,change,stationarity,pdas_iterations,pdas_kkt,volume,grayness,cpu_seconds,state_evaluations,adjoint_evaluations"<<endl;
+history<<0<<","<<initialCost<<","<<initialFlow<<","<<initialPhase<<",0,0,-1,0,0,"<<fraction<<",-1,"<<clock()-cpuStart<<","<<stateEvaluations<<","<<adjointEvaluations<<endl;
+real tau=firstTau,lastStationarity=-1,lastChange=0,lastKKT=0,verifiedStationarity=-1;
+int converged=0;
+for(int iteration=1;iteration<=maxIterations;iteration++){
+ solveAdjoint(0);
+ if(useQN && havePrevious && iteration>5){
+  real[int] sj=phi[]-previousPhi,yj=gradient-previousGradient;
+  real sy=sj'*yj,ss=sj'*sj,yy=yj'*yj;
+  if(sy>1.e-10*sqrt(max(0.,ss*yy)) && sy>1.e-25){
+   if(qnCount==qnMemory){
+    for(int j=0;j<qnMemory-1;j++){pairS(:,j)=pairS(:,j+1);pairY(:,j)=pairY(:,j+1);}
+    qnCount--;
+   }
+   pairS(:,qnCount)=sj;pairY(:,qnCount)=yj;qnCount++;
+  }
+ }
+ previousPhi=phi[];previousGradient=gradient;havePrevious=1;phiOld=phi[];
+ real previousCost=currentCost;
+ int accepted=0,pdasIterations=0;
+ real[int] direction(numberOfDesignDofs);
+ for(int line=0;line<15;line++){
+  pdasIterations=solvePDAS(tau);
+  if(pdasIterations<0){
+   // Restart the L-BFGS metric if its active-set solve cycles.
+   qnCount=0;allowQN=0;pdasIterations=solvePDAS(tau);allowQN=1;
+   if(pdasIterations<0){tau*=0.5;continue;}
+  }
+  direction=candidate-phiOld;
+  real directionalDerivative=gradient'*direction;
+  assert(directionalDerivative<=1.e-9);
+  phi[]=candidate;
+  real trialCost=solveState(0);
+  if(trialCost<=previousCost+1.e-4*directionalDerivative+1.e-14*(1+abs(previousCost))){accepted=1;break;}
+  tau*=0.5;
+ }
+ if(!accepted){cout<<"ERROR: Armijo line search failed."<<endl;assert(0);}
+ real changeSquared=0,gray=0;
+ for(int i=0;i<numberOfDesignDofs;i++){
+  changeSquared+=masses[i]*direction[i]*direction[i];
+  gray+=masses[i]*4*phi[][i]*(1-phi[][i]);
+ }
+ lastChange=sqrt(changeSquared/area);lastStationarity=lastChange/tau;lastKKT=pdasError;
+ acceptedIterations=iteration;
+ real volume=masses'*phi[]/area;
+ assert(abs(volume-fraction)<1.e-9);
+ history<<iteration<<","<<currentCost<<","<<costFlow<<","<<costPhase<<","<<tau<<","<<lastChange
+        <<","<<lastStationarity<<","<<pdasIterations<<","<<pdasError<<","<<volume<<","<<gray/area
+        <<","<<clock()-cpuStart<<","<<stateEvaluations<<","<<adjointEvaluations<<endl;
+ cout<<"k="<<iteration<<" J="<<currentCost<<" change="<<lastChange<<" station="<<lastStationarity
+     <<" tau="<<tau<<" PDAS="<<pdasIterations<<" KKT="<<pdasError<<" qn="<<qnCount<<endl;history.flush;
+ {ofstream progress(prefix+"_progress.txt");progress.precision(16);
+ progress<<"iteration "<<iteration<<"\nobjective "<<currentCost<<"\nstationarity "<<lastStationarity<<"\nqn_pairs "<<qnCount<<"\n";}
+ // Save the accepted phase at every iteration for lossless continuation.
+ {ofstream checkpoint(prefix+"_checkpoint_phase.txt");checkpoint.precision(16);
+ checkpoint<<numberOfDesignDofs<<endl;
+ for(int i=0;i<numberOfDesignDofs;i++)checkpoint<<xx[][i]<<" "<<yy[][i]<<" "<<phi[][i]<<endl;}
+ if(iteration==middleIteration)saveStage(iteration,"intermediate");
+ if(saveEvery>0 && iteration%saveEvery==0){string tag="k"+iteration;saveStage(iteration,tag);}
+ tau=min(1.25*tau,8.);
+ // Test the weighted RMS update residual after each accepted step.
+ if(lastStationarity<stopTolerance){
+  // Check a fixed-reference proximal residual at the CURRENT accepted design.
+  solveAdjoint(0);phiOld=phi[];allowQN=0;int referenceSteps=solvePDAS(referenceTau);allowQN=1;assert(referenceSteps>0);
+  real residualSquared=0;
+  for(int i=0;i<numberOfDesignDofs;i++)residualSquared+=masses[i]*(candidate[i]-phiOld[i])^2;
+  verifiedStationarity=sqrt(residualSquared/area)/referenceTau;
+  cout<<"verified_reference_stationarity="<<verifiedStationarity<<endl;
+  if(verifiedStationarity<stopTolerance){converged=1;break;}
+ }
+}
+saveStage(acceptedIterations,"final");
+// Distinguish the pointwise divergence norm from the weak MINI incompressibility residual.
+real finalVolume=masses'*phi[]/area;
+assert(worstFlux<1.e-8 && worstPressureMean<1.e-7 && worstWeakDivergence<1.e-7);
+ofstream summary(prefix+"_summary.txt");summary.precision(16);
+summary<<"converged "<<converged<<"\niterations "<<acceptedIterations
+       <<"\ninitial_objective "<<initialCost<<"\nobjective "<<currentCost
+       <<"\nflow_objective "<<costFlow<<"\nphase_energy "<<costPhase
+       <<"\nprescribed_fluid_area "<<collarArea<<"\ncollar_width "<<collarWidth<<"\nfixed_solid_nodes "<<nSolids<<"\ninitial_free_constant "<<initialConstant<<"\nfluid_fraction "<<finalVolume
+       <<"\nstationarity "<<lastStationarity<<"\nverified_stationarity "<<verifiedStationarity<<"\nreference_tau "<<referenceTau<<"\nmesh_vertices "<<Th.nv<<"\nmesh_triangles "<<Th.nt<<"\nsparse_pressure_gauge "<<sparseGauge<<"\nport_buffer_eps "<<portBuffer<<"\npdas_kkt "<<lastKKT
+       <<"\nmax_flux_error "<<worstFlux<<"\nmax_div_L2 "<<worstDivergence
+       <<"\nmax_weak_div_residual "<<worstWeakDivergence<<"\nmax_pressure_mean "<<worstPressureMean
+       <<"\nstate_evaluations "<<stateEvaluations<<"\nadjoint_evaluations "<<adjointEvaluations
+       <<"\nphysical_final_time "<<steps*dt<<"\ncpu_seconds "<<clock()-cpuStart<<endl;
+cout<<"Finished: converged="<<converged<<" iterations="<<acceptedIterations
+    <<" initial_J="<<initialCost<<" final_J="<<currentCost<<" fraction="<<finalVolume<<endl;
+cout<<"max_flux_error="<<worstFlux<<" max_weak_div_residual="<<worstWeakDivergence
+    <<" max_pressure_mean="<<worstPressureMean<<endl;
+cout<<"Output prefix: "<<prefix<<endl;

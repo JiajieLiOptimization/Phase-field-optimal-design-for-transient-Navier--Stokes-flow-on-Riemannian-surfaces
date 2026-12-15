@@ -1,0 +1,62 @@
+[
+  {
+    "beta": 0,
+    "tag": "0",
+    "mesh": "beta0.mesh",
+    "geometry": "beta0_geometry.txt",
+    "mask": "beta0_fixed.txt",
+    "width": 0.06956111752757949,
+    "radius_y": 0.275,
+    "prescribed_fluid_area": 0.12000000000000001,
+    "per_port_area": [
+      0.030000000000000002,
+      0.030000000000000002,
+      0.030000000000000002,
+      0.030000000000000002
+    ],
+    "vertices": 4327,
+    "triangles": 8344,
+    "area": 3.998986401967271,
+    "prefix": "rounded_beta0"
+  },
+  {
+    "beta": 1,
+    "tag": "1",
+    "mesh": "beta1.mesh",
+    "geometry": "beta1_geometry.txt",
+    "mask": "beta1_fixed.txt",
+    "width": 0.04874583181765595,
+    "radius_y": 0.275,
+    "prescribed_fluid_area": 0.11999999999999977,
+    "per_port_area": [
+      0.029999999999999947,
+      0.029999999999999947,
+      0.029999999999999947,
+      0.029999999999999947
+    ],
+    "vertices": 5307,
+    "triangles": 10268,
+    "area": 5.173239770674406,
+    "prefix": "rounded_beta1"
+  },
+  {
+    "beta": 1.5,
+    "tag": "1p5",
+    "mesh": "beta1p5.mesh",
+    "geometry": "beta1p5_geometry.txt",
+    "mask": "beta1p5_fixed.txt",
+    "width": 0.03808598342988615,
+    "radius_y": 0.275,
+    "prescribed_fluid_area": 0.11999999999999969,
+    "per_port_area": [
+      0.029999999999999926,
+      0.029999999999999926,
+      0.029999999999999926,
+      0.029999999999999926
+    ],
+    "vertices": 5805,
+    "triangles": 11256,
+    "area": 6.298454632553485,
+    "prefix": "rounded_beta1p5"
+  }
+]

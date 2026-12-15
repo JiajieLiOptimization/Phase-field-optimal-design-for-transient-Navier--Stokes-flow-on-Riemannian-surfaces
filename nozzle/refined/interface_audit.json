@@ -1,0 +1,27 @@
+{
+  "phase_min": 0.0,
+  "phase_max": 1.0,
+  "relative_area_error": 0.0,
+  "fixed_value_error": 0.0,
+  "vertices": 10464,
+  "triangles": 20684,
+  "0.4": {
+    "components": 1,
+    "all_ports_connected": true
+  },
+  "0.5": {
+    "components": 1,
+    "all_ports_connected": true
+  },
+  "0.6": {
+    "components": 1,
+    "all_ports_connected": true
+  },
+  "notch_90_tip_z": 2.79859371472963,
+  "notch_270_tip_z": 2.7974539490279318,
+  "maximum_area_error": 1.2727750704877427e-16,
+  "converged": true,
+  "iterations": 44,
+  "R_upd": 9.237119692971485e-07,
+  "R_ref": 4.201635453973952e-07
+}
